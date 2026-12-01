@@ -126,6 +126,11 @@ def scan_command(
         "--include-transitive",
         help="Include transitive dependencies in outdated check (defaults to direct dependencies only).",
     ),
+    sarif_root: Optional[str] = typer.Option(
+        None,
+        "--sarif-root",
+        help="Root directory for relative SARIF artifact URIs (defaults to git top-level or scan root).",
+    ),
 ) -> None:
     """
     Scan project directories for dependency conflicts, missing binaries,
@@ -307,7 +312,12 @@ def scan_command(
         }
         console.print_json(json.dumps(result))
     elif output_format == "sarif":
-        sarif_doc = format_sarif(report, security_report=security_report, manifests=manifests)
+        sarif_doc = format_sarif(
+            report,
+            security_report=security_report,
+            manifests=manifests,
+            sarif_root=sarif_root,
+        )
         console.print_json(sarif_doc)
     elif output_format == "junit":
         junit_doc = format_junit(report, security_report=security_report, manifests=manifests)

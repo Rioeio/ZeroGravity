@@ -5,7 +5,10 @@ SARIF 2.1.0 Formatter for GitHub Code Scanning and OASIS compliance.
 from __future__ import annotations
 
 import json
-from pathlib import Path
+import os
+import posixpath
+import subprocess
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from zerogravity import __version__
@@ -122,22 +125,117 @@ def _vulnerability_severity_to_sarif(severity: VulnerabilitySeverity) -> tuple[s
         return "ZG-SEC-LOW", "note"
 
 
-def _format_location(project_path_str: str) -> list[dict[str, Any]]:
-    """Format artifact location for SARIF result as RFC 3986 URI."""
-    if not project_path_str:
-        uri = "."
-    else:
-        p = Path(project_path_str)
-        if p.is_absolute():
-            uri = p.as_uri()
-        else:
-            uri = p.as_posix()
+def _is_windows_style_path(p: str | Path) -> bool:
+    """Return True if p is a PureWindowsPath (not Path) or a Windows-formatted path string on POSIX."""
+    if isinstance(p, PureWindowsPath) and not isinstance(p, Path):
+        return True
+    if os.name == "nt":
+        return False
+    s = str(p)
+    return "\\" in s or (len(s) >= 2 and s[1] == ":" and s[0].isalpha())
 
+
+def _resolve_sarif_root(
+    sarif_root: Path | str | None,
+    manifests: list[ProjectManifest] | None,
+    report: ResolutionReport,
+    security_report: SecurityReport | None,
+) -> Path | PureWindowsPath:
+    """Determine the %SRCROOT% directory for SARIF originalUriBaseIds."""
+    if sarif_root is not None:
+        if _is_windows_style_path(sarif_root):
+            return PureWindowsPath(str(sarif_root))
+        return Path(sarif_root).resolve()
+
+    candidate: str | Path | None = None
+    if manifests:
+        candidate = manifests[0].project_path
+    elif report.issues:
+        for iss in report.issues:
+            if iss.source_project:
+                candidate = iss.source_project
+                break
+    if candidate is None and security_report and security_report.advisories:
+        candidate = security_report.advisories[0].project_path
+
+    if candidate is None:
+        return Path.cwd().resolve()
+
+    if _is_windows_style_path(candidate):
+        return PureWindowsPath(str(candidate))
+
+    cand_path = Path(candidate).resolve()
+    search_dir = cand_path if cand_path.is_dir() else cand_path.parent
+    if search_dir.exists():
+        try:
+            proc = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                cwd=str(search_dir),
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return Path(proc.stdout.strip()).resolve()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return cand_path
+
+
+def _root_to_uri(root: Path | PureWindowsPath) -> str:
+    """Convert root path to a file:// URI ending with '/'."""
+    if isinstance(root, PureWindowsPath):
+        uri = root.as_uri()
+    else:
+        uri = root.resolve().as_uri()
+    return uri if uri.endswith("/") else f"{uri}/"
+
+
+def _to_relative_posix(target: Path | str, root: Path | PureWindowsPath) -> str:
+    """Convert target path to a repo-relative POSIX path string with forward slashes."""
+    if not target:
+        return "."
+
+    if isinstance(root, PureWindowsPath) or _is_windows_style_path(target):
+        t_win = PureWindowsPath(str(target))
+        r_win = PureWindowsPath(str(root))
+        try:
+            return t_win.relative_to(r_win).as_posix()
+        except ValueError:
+            t_posix = t_win.as_posix()
+            r_posix = r_win.as_posix()
+            # Strip drive letter if both share the same drive
+            if t_win.drive.lower() == r_win.drive.lower() and t_win.drive:
+                t_posix = t_posix[len(t_win.drive):]
+                r_posix = r_posix[len(r_win.drive):]
+                return posixpath.relpath(t_posix, r_posix)
+            return t_win.name or "."
+
+    t_path = Path(target)
+    r_path = Path(root).resolve()
+    if not t_path.is_absolute():
+        t_path = (r_path / t_path).resolve()
+    else:
+        t_path = t_path.resolve()
+
+    try:
+        return t_path.relative_to(r_path).as_posix()
+    except ValueError:
+        try:
+            return os.path.relpath(str(t_path), str(r_path)).replace("\\", "/")
+        except ValueError:
+            return t_path.name or "."
+
+
+def _format_location(target: Path | str, root: Path | PureWindowsPath) -> list[dict[str, Any]]:
+    """Format artifact location for SARIF result as a %SRCROOT%-relative POSIX path."""
+    uri = _to_relative_posix(target, root)
     return [
         {
             "physicalLocation": {
                 "artifactLocation": {
                     "uri": uri,
+                    "uriBaseId": "%SRCROOT%",
                 },
                 "region": {
                     "startLine": 1,
@@ -147,14 +245,53 @@ def _format_location(project_path_str: str) -> list[dict[str, Any]]:
     ]
 
 
+def _pick_manifest_file(manifest: ProjectManifest, prefer_lockfile: bool = False) -> Path | str:
+    """Select the primary manifest or lockfile path from a ProjectManifest."""
+    if prefer_lockfile:
+        if manifest.lockfile_path:
+            return manifest.lockfile_path
+        if manifest.manifest_files:
+            return manifest.manifest_files[0]
+    else:
+        if manifest.manifest_files:
+            return manifest.manifest_files[0]
+        if manifest.lockfile_path:
+            return manifest.lockfile_path
+    return manifest.project_path
+
+
 def format_sarif(
     report: ResolutionReport,
     security_report: SecurityReport | None = None,
     manifests: list[ProjectManifest] | None = None,
+    sarif_root: Path | str | None = None,
 ) -> str:
     """
     Generate valid SARIF 2.1.0 JSON string from resolution and security reports.
     """
+    root_path = _resolve_sarif_root(sarif_root, manifests, report, security_report)
+
+    manifest_by_key: dict[str, ProjectManifest] = {}
+    default_manifest: ProjectManifest | None = manifests[0] if manifests else None
+    if manifests:
+        for m in manifests:
+            manifest_by_key[str(m.project_path)] = m
+            if not _is_windows_style_path(m.project_path):
+                manifest_by_key[str(m.project_path.resolve())] = m
+            if m.project_name:
+                manifest_by_key.setdefault(m.project_name, m)
+
+    def _find_target(project_ref: str | Path, prefer_lockfile: bool = False) -> Path | str:
+        ref_str = str(project_ref) if project_ref else ""
+        matched = manifest_by_key.get(ref_str)
+        if matched is None and ref_str and not _is_windows_style_path(ref_str):
+            matched = manifest_by_key.get(str(Path(ref_str).resolve()))
+        if matched is None:
+            matched = default_manifest
+        if matched is not None:
+            return _pick_manifest_file(matched, prefer_lockfile=prefer_lockfile)
+        return project_ref or "."
+
     raw_results: list[dict[str, Any]] = []
     used_rule_ids: set[str] = set()
 
@@ -166,6 +303,7 @@ def format_sarif(
         rule_id = CATEGORY_TO_RULE_ID.get(issue.category, "ZG001")
         used_rule_ids.add(rule_id)
         level = _severity_to_sarif_level(issue.severity)
+        target_file = _find_target(issue.source_project, prefer_lockfile=False)
 
         raw_results.append({
             "ruleId": rule_id,
@@ -173,7 +311,7 @@ def format_sarif(
             "message": {
                 "text": issue.message,
             },
-            "locations": _format_location(issue.source_project),
+            "locations": _format_location(target_file, root_path),
         })
 
     # 2. Map SecurityReport advisories
@@ -184,6 +322,7 @@ def format_sarif(
 
             cve_str = f" ({adv.cve_id})" if adv.cve_id else ""
             msg = f"{adv.package_name}@{adv.installed_version} has {adv.severity.value} vulnerability {adv.id}{cve_str}: {adv.summary}"
+            target_file = _find_target(adv.project_path, prefer_lockfile=True)
 
             raw_results.append({
                 "ruleId": rule_id,
@@ -191,7 +330,7 @@ def format_sarif(
                 "message": {
                     "text": msg,
                 },
-                "locations": _format_location(str(adv.project_path)),
+                "locations": _format_location(target_file, root_path),
             })
 
     # Build active rules catalog
@@ -247,6 +386,11 @@ def format_sarif(
                         "semanticVersion": __version__,
                         "informationUri": "https://github.com/Rioeio/ZeroGravity",
                         "rules": rules,
+                    }
+                },
+                "originalUriBaseIds": {
+                    "%SRCROOT%": {
+                        "uri": _root_to_uri(root_path),
                     }
                 },
                 "invocations": invocations,
