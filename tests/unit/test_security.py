@@ -153,3 +153,86 @@ def test_cli_scan_with_security_summary(node_project_path: Path):
     result = runner.invoke(app, ["scan", str(node_project_path), "--offline", "--no-history"])
     assert result.exit_code == 0
     assert "Security Advisories" in result.stdout or "vulnerabilities found" in result.stdout or "scanned packages" in result.stdout
+
+
+def test_osv_failures_never_cached_and_keep_incomplete(tmp_path: Path, node_project_path: Path, monkeypatch):
+    """Two consecutive failing OSV runs both report INCOMPLETE, exit 2 under --fail-on, and cache nothing."""
+    zg_home = tmp_path / "zg_home"
+    monkeypatch.setenv("ZEROGRAVITY_HOME", str(zg_home))
+
+    with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("Network unreachable")):
+        r1 = runner.invoke(app, ["audit-security", str(node_project_path), "--fail-on", "high"])
+        assert r1.exit_code == 2
+        assert "INCOMPLETE" in r1.stdout
+
+        r2 = runner.invoke(app, ["audit-security", str(node_project_path), "--fail-on", "high"])
+        assert r2.exit_code == 2
+        assert "INCOMPLETE" in r2.stdout
+
+    cache_file = zg_home / "osv_cache.json"
+    if cache_file.exists():
+        cache_data = json.loads(cache_file.read_text(encoding="utf-8"))
+        for key in ("npm:express:4.18.2", "npm:lodash:4.17.21", "npm:axios:1.6.2"):
+            assert key not in cache_data
+
+
+def test_osv_partial_hydration_failure_not_cached(tmp_path: Path):
+    """When querybatch succeeds but hydration fails for one query, only the fully succeeded query is cached."""
+    fixtures_dir = Path(__file__).resolve().parent.parent / "data" / "osv"
+    stub_data = json.loads((fixtures_dir / "querybatch_stub.json").read_text(encoding="utf-8"))
+    cache_file = tmp_path / "osv_cache.json"
+    client = OSVClient(cache_file=cache_file)
+
+    queries = [
+        {"package": {"name": "lodash", "ecosystem": "npm"}, "version": "4.17.15"},
+        {"package": {"name": "express", "ecosystem": "npm"}, "version": "4.18.2"},
+    ]
+
+    def fake_urlopen(req, *args, **kwargs):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if "querybatch" in url:
+            mock_resp = MagicMock()
+            mock_resp.status = 200
+            payload = {"results": [stub_data["results"][0], {"vulns": []}]}
+            mock_resp.read.return_value = json.dumps(payload).encode("utf-8")
+            mock_resp.__enter__.return_value = mock_resp
+            return mock_resp
+        raise urllib.error.URLError("Hydration unreachable")
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        client.query_batch(queries)
+
+    assert client.complete is False
+    cache_data = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert "npm:lodash:4.17.15" not in cache_data
+    assert "npm:express:4.18.2" in cache_data
+    assert cache_data["npm:express:4.18.2"]["vulns"] == []
+
+
+def test_osv_genuine_empty_vulns_cached_and_reused_offline(tmp_path: Path):
+    """A genuine empty-vulns success IS cached and reused offline."""
+    cache_file = tmp_path / "osv_cache.json"
+    client = OSVClient(cache_file=cache_file)
+    queries = [{"package": {"name": "express", "ecosystem": "npm"}, "version": "4.18.2"}]
+
+    def fake_urlopen(req, *args, **kwargs):
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.read.return_value = json.dumps({"results": [{"vulns": []}]}).encode("utf-8")
+        mock_resp.__enter__.return_value = mock_resp
+        return mock_resp
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        res1 = client.query_batch(queries)
+        assert res1 == [[]]
+        assert client.complete is True
+
+    cache_data = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert "npm:express:4.18.2" in cache_data
+    assert cache_data["npm:express:4.18.2"]["vulns"] == []
+
+    offline_client = OSVClient(cache_file=cache_file)
+    with patch("urllib.request.urlopen") as mock_urlopen:
+        res2 = offline_client.query_batch(queries, offline=True)
+        assert res2 == [[]]
+        mock_urlopen.assert_not_called()

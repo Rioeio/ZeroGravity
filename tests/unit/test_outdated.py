@@ -175,3 +175,27 @@ def test_cli_scan_with_offline_flag(node_project_path: Path):
     result = runner.invoke(app, ["scan", str(node_project_path), "--offline", "--no-history"])
     assert result.exit_code == 0
     assert "Outdated Dependencies" in result.stdout or "scanned dependencies" in result.stdout
+
+
+def test_registry_failures_never_cached_and_keep_incomplete(tmp_path: Path):
+    """Pin that RegistryClient reports incomplete on consecutive failures and caches nothing."""
+    cache_file = tmp_path / "registry_cache.json"
+    manifest = ProjectManifest(
+        project_path=tmp_path / "app",
+        project_name="app",
+        ecosystem=Ecosystem.NODE,
+        dependencies=[
+            Dependency(name="express", version_spec="4.18.2", resolved_version="4.18.2", dep_type=DependencyType.PRODUCTION),
+        ],
+    )
+
+    with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("Network unreachable")):
+        client1 = RegistryClient(cache_file=cache_file)
+        report1 = check_outdated_dependencies([manifest], registry_client=client1)
+        assert report1.complete is False
+
+        client2 = RegistryClient(cache_file=cache_file)
+        report2 = check_outdated_dependencies([manifest], registry_client=client2)
+        assert report2.complete is False
+
+    assert not cache_file.exists() or json.loads(cache_file.read_text(encoding="utf-8")) == {}

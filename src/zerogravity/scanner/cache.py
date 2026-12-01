@@ -200,12 +200,17 @@ class ScanCacheManager:
                 return None
 
             # Fast check: mtime and size
-            if current_stat.st_mtime != expected_stat.get("mtime") or current_stat.st_size != expected_stat.get("size"):
+            if (
+                not expected_stat
+                or not expected_stat.get("hash")
+                or current_stat.st_mtime != expected_stat.get("mtime")
+                or current_stat.st_size != expected_stat.get("size")
+            ):
                 return None
 
             # Deep check: hash
             current_hash = _compute_file_hash(fp)
-            if current_hash != expected_stat.get("hash"):
+            if not current_hash or current_hash != expected_stat.get("hash"):
                 return None
 
         manifests_raw = entry.get("manifests", [])
@@ -220,6 +225,8 @@ class ScanCacheManager:
         key = str(project_path)
 
         files_stat = self.get_project_files_stat(project_path)
+        if any(not stat_info or not stat_info.get("hash") for stat_info in files_stat.values()):
+            return
         cache_data[key] = {
             "project_path": key,
             "files_stat": files_stat,

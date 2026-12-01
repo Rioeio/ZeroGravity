@@ -70,6 +70,8 @@ class OSVClient:
             data = net.request_json(url, method="GET", timeout=self.timeout)
             if isinstance(data, dict):
                 return data
+            self.errors.append(f"Failed to hydrate {vuln_id}: unexpected response type")
+            self.complete = False
         except (net.NetworkError, OSError, ValueError, RuntimeError) as err:
             self.errors.append(f"Failed to hydrate {vuln_id}: {err}")
             self.complete = False
@@ -113,6 +115,7 @@ class OSVClient:
             return results
 
         vulns_by_orig_idx: dict[int, list[dict[str, Any]]] = {idx: [] for idx, _ in queries_to_fetch}
+        batch_succeeded: set[int] = set()
 
         # Process queries in chunks of MAX_BATCH_SIZE
         for i in range(0, len(queries_to_fetch), MAX_BATCH_SIZE):
@@ -132,6 +135,8 @@ class OSVClient:
                 continue
 
             if not isinstance(body_data, dict):
+                self.errors.append("OSV batch query returned unexpected non-object response")
+                self.complete = False
                 continue
 
             chunk_results = body_data.get("results", [])
@@ -144,6 +149,8 @@ class OSVClient:
             paginated_queries: list[tuple[int, dict[str, Any], str]] = []
             for (orig_idx, query_obj), res_item in zip(chunk, chunk_results):
                 if not isinstance(res_item, dict):
+                    self.errors.append("OSV batch result item is not an object")
+                    self.complete = False
                     continue
                 vulns = res_item.get("vulns", [])
                 if isinstance(vulns, list):
@@ -151,6 +158,8 @@ class OSVClient:
                 token = res_item.get("next_page_token")
                 if token and isinstance(token, str):
                     paginated_queries.append((orig_idx, query_obj, token))
+                else:
+                    batch_succeeded.add(orig_idx)
 
             page_round = 0
             while paginated_queries and page_round < MAX_PAGES:
@@ -172,6 +181,8 @@ class OSVClient:
                     break
 
                 if not isinstance(page_body, dict):
+                    self.errors.append("OSV paginated query returned unexpected non-object response")
+                    self.complete = False
                     break
 
                 page_results = page_body.get("results", [])
@@ -183,6 +194,8 @@ class OSVClient:
                 next_paginated_queries: list[tuple[int, dict[str, Any], str]] = []
                 for (orig_idx, q_obj, _), res_item in zip(paginated_queries, page_results):
                     if not isinstance(res_item, dict):
+                        self.errors.append("OSV paginated result item is not an object")
+                        self.complete = False
                         continue
                     vulns = res_item.get("vulns", [])
                     if isinstance(vulns, list):
@@ -190,7 +203,13 @@ class OSVClient:
                     token = res_item.get("next_page_token")
                     if token and isinstance(token, str):
                         next_paginated_queries.append((orig_idx, q_obj, token))
+                    else:
+                        batch_succeeded.add(orig_idx)
                 paginated_queries = next_paginated_queries
+
+            if paginated_queries:
+                self.errors.append("OSV pagination exceeded MAX_PAGES; results are partial")
+                self.complete = False
 
         # Collect unique vuln IDs needing hydration
         stubs_to_hydrate: dict[str, str] = {}  # vuln_id -> modified
@@ -208,6 +227,8 @@ class OSVClient:
             if vid not in hydrated_cache or hydrated_cache[vid].get("modified") != mod
         ]
 
+        failed_hydration_ids: set[str] = set()
+        hydrated_any = False
         if ids_to_fetch:
             with concurrent.futures.ThreadPoolExecutor(max_workers=HYDRATION_WORKERS) as executor:
                 future_to_id = {
@@ -223,38 +244,56 @@ class OSVClient:
                                 "modified": stubs_to_hydrate.get(vid, ""),
                                 "data": record,
                             }
+                            hydrated_any = True
+                        else:
+                            failed_hydration_ids.add(vid)
+                            self.complete = False
                     except (net.NetworkError, OSError, ValueError, RuntimeError) as err:
                         self.errors.append(f"Error hydrating {vid}: {err}")
+                        failed_hydration_ids.add(vid)
                         self.complete = False
 
-        # Build final hydrated results and update cache
+        # Build final hydrated results and update cache only for fully succeeded queries
+        new_cache_entries: dict[str, Any] = {}
         for orig_idx, query_obj in queries_to_fetch:
             raw_stubs = vulns_by_orig_idx.get(orig_idx, [])
             hydrated_list: list[dict[str, Any]] = []
+            hydration_ok = True
             for stub in raw_stubs:
                 vid = stub.get("id")
-                if vid and vid in hydrated_cache:
-                    hydrated_list.append(hydrated_cache[vid]["data"])
+                if vid:
+                    if vid in failed_hydration_ids or vid not in hydrated_cache:
+                        hydration_ok = False
+                        hydrated_list.append(stub)
+                    else:
+                        hydrated_list.append(hydrated_cache[vid]["data"])
                 else:
                     hydrated_list.append(stub)
 
             results[orig_idx] = hydrated_list
 
-            pkg_name = query_obj.get("package", {}).get("name", "")
-            ecosystem = query_obj.get("package", {}).get("ecosystem", "")
-            version = query_obj.get("version", "")
-            cache_key = f"{ecosystem}:{pkg_name.lower()}:{version}"
-            cache[cache_key] = {
-                "vulns": hydrated_list,
-                "timestamp": now,
-            }
+            if orig_idx in batch_succeeded and hydration_ok:
+                pkg_name = query_obj.get("package", {}).get("name", "")
+                ecosystem = query_obj.get("package", {}).get("ecosystem", "")
+                version = query_obj.get("version", "")
+                cache_key = f"{ecosystem}:{pkg_name.lower()}:{version}"
+                new_cache_entries[cache_key] = {
+                    "vulns": hydrated_list,
+                    "timestamp": now,
+                }
+            else:
+                self.complete = False
 
-        if queries_to_fetch and not no_cache:
+        if (new_cache_entries or hydrated_any) and not no_cache:
             self._ensure_dir()
             with file_lock(self.lock_file):
                 disk_cache = load_json(self.cache_file, default={})
                 if not isinstance(disk_cache, dict):
                     disk_cache = {}
-                disk_cache.update(cache)
+                if hydrated_any:
+                    disk_hydrated = disk_cache.setdefault("__hydrated__", {})
+                    if isinstance(disk_hydrated, dict):
+                        disk_hydrated.update(hydrated_cache)
+                disk_cache.update(new_cache_entries)
                 atomic_write_json(self.cache_file, disk_cache)
         return results
