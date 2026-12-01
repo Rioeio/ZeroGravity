@@ -108,3 +108,78 @@ def test_scan_for_duplicates(tmp_path: Path):
     assert report.total_directories >= 2
     assert len(report.groups) > 0
     assert report.total_waste_bytes > 0
+
+
+def test_restore_failure_injection_leaves_link_intact_and_no_stage_dir(tmp_path: Path, monkeypatch):
+    """If staging copy fails midway during restore(), link remains intact and no stage dir is left."""
+    import shutil
+
+    engine = DeduplicationEngine(
+        store_path=tmp_path / "store", db_path=tmp_path / "registry.db"
+    )
+    target_dir = tmp_path / "node_modules" / "test-pkg"
+    target_dir.mkdir(parents=True)
+    (target_dir / "index.js").write_text("console.log('test');")
+
+    opt = engine.optimize(target_dir)
+    assert opt.status == "success"
+    assert engine.linker.is_link(target_dir)
+
+    def failing_copytree(src, dst, *args, **kwargs):
+        Path(dst).mkdir(parents=True, exist_ok=True)
+        (Path(dst) / "partial.js").write_text("partial")
+        raise OSError("Simulated disk full midway")
+
+    monkeypatch.setattr(shutil, "copytree", failing_copytree)
+
+    res = engine.restore(target_dir)
+    assert res.status == "error"
+    assert engine.linker.is_link(target_dir)
+    leftover = [p.name for p in target_dir.parent.iterdir() if ".restore_" in p.name]
+    assert leftover == []
+    assert opt.hash is not None
+    assert len(engine.registry.get_links_for_package(opt.hash)) == 1
+
+
+def test_restore_roundtrip_preserves_symlinks_and_empty_dirs(tmp_path: Path):
+    """Round-trip optimize + restore preserves file symlink, dir symlink, dangling symlink, and empty dir."""
+    import os
+    import pytest
+
+    engine = DeduplicationEngine(
+        store_path=tmp_path / "store", db_path=tmp_path / "registry.db"
+    )
+    target_dir = tmp_path / "node_modules" / "complex-pkg"
+    target_dir.mkdir(parents=True)
+    (target_dir / "index.js").write_text("console.log('hello');")
+    (target_dir / "empty_dir").mkdir()
+    sub_dir = target_dir / "sub_dir"
+    sub_dir.mkdir()
+    (sub_dir / "sub.txt").write_text("sub")
+
+    try:
+        os.symlink("index.js", target_dir / "file_link")
+        os.symlink("sub_dir", target_dir / "dir_link", target_is_directory=True)
+        os.symlink("does_not_exist", target_dir / "dangling_link")
+    except OSError as err:
+        pytest.skip(f"Symlink creation unavailable on this platform: {err}")
+
+    opt = engine.optimize(target_dir)
+    assert opt.status == "success"
+    assert engine.linker.is_link(target_dir)
+
+    res = engine.restore(target_dir)
+    assert res.status == "success"
+    assert not engine.linker.is_link(target_dir)
+    assert target_dir.is_dir()
+    assert (target_dir / "index.js").read_text() == "console.log('hello');"
+    assert (target_dir / "empty_dir").is_dir()
+    assert list((target_dir / "empty_dir").iterdir()) == []
+    assert (target_dir / "sub_dir" / "sub.txt").read_text() == "sub"
+    assert (target_dir / "file_link").is_symlink()
+    assert os.readlink(target_dir / "file_link") == "index.js"
+    assert (target_dir / "dir_link").is_symlink()
+    assert os.readlink(target_dir / "dir_link") == "sub_dir"
+    assert (target_dir / "dangling_link").is_symlink()
+    assert os.readlink(target_dir / "dangling_link") == "does_not_exist"
+    assert not (target_dir / "dangling_link").exists()

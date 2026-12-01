@@ -283,45 +283,58 @@ class DeduplicationEngine:
 
         # Stage restored copy in temporary sibling directory to avoid corrupting link on copy failure
         temp_stage = dep_path.parent / f".{dep_path.name}.restore_tmp_{uuid.uuid4().hex[:8]}"
+        backup_link = dep_path.parent / f".{dep_path.name}.restore_bak_{uuid.uuid4().hex[:8]}"
         try:
-            shutil.copytree(target_path, temp_stage)
+            shutil.copytree(target_path, temp_stage, symlinks=True)
             for root, dirs, files in os.walk(temp_stage):
                 for d in dirs:
-                    try:
-                        os.chmod(os.path.join(root, d), 0o755)
-                    except OSError:
-                        pass
+                    dp = os.path.join(root, d)
+                    if not os.path.islink(dp):
+                        try:
+                            os.chmod(dp, 0o755)
+                        except OSError as err:
+                            logger.debug("Failed chmod on dir %s: %s", dp, err, exc_info=True)
                 for f in files:
-                    try:
-                        os.chmod(os.path.join(root, f), 0o644)
-                    except OSError:
-                        pass
+                    fp = os.path.join(root, f)
+                    if not os.path.islink(fp):
+                        try:
+                            os.chmod(fp, 0o644)
+                        except OSError as err:
+                            logger.debug("Failed chmod on file %s: %s", fp, err, exc_info=True)
         except (OSError, RuntimeError, shutil.Error) as err:
             if temp_stage.exists():
+                make_store_writable(temp_stage)
                 from zerogravity.dedup.cleanup import handle_remove_readonly
                 shutil.rmtree(temp_stage, onerror=handle_remove_readonly)
             return RestoreResult("error", dep_path, f"Failed staging restored package: {err}")
 
-        # Atomic replacement of link with staged directory
+        # Unified atomic swap path for every OS:
+        # 1. Rename link aside to a sibling backup name
+        # 2. os.replace staged directory into place
+        # 3. Remove the backup link
+        moved_aside = False
         try:
-            if os.name != "nt":
-                os.replace(str(temp_stage), str(dep_path))
-            else:
-                if not self.linker.remove_link(dep_path):
-                    shutil.rmtree(temp_stage, ignore_errors=True)
-                    return RestoreResult("error", dep_path, "Failed to remove link during atomic swap")
-                try:
-                    os.replace(str(temp_stage), str(dep_path))
-                except OSError as swap_err:
-                    self.linker.create_link(target_path, dep_path)
-                    shutil.rmtree(temp_stage, ignore_errors=True)
-                    return RestoreResult("error", dep_path, f"Failed swapping restored directory: {swap_err}")
-
+            os.replace(str(dep_path), str(backup_link))
+            moved_aside = True
+            os.replace(str(temp_stage), str(dep_path))
+            if not self.linker.remove_link(backup_link):
+                logger.debug("Failed removing backup link %s", backup_link)
             self.registry.remove_link(str(dep_path))
             return RestoreResult("success", dep_path)
         except (OSError, RuntimeError, shutil.Error) as e:
+            if moved_aside and (backup_link.is_symlink() or backup_link.exists() or self.linker.is_link(backup_link)):
+                try:
+                    if dep_path.exists() and not self.linker.is_link(dep_path):
+                        make_store_writable(dep_path)
+                        from zerogravity.dedup.cleanup import handle_remove_readonly
+                        shutil.rmtree(dep_path, onerror=handle_remove_readonly)
+                    os.replace(str(backup_link), str(dep_path))
+                except OSError as rollback_err:
+                    logger.debug("Failed restoring backup link %s: %s", backup_link, rollback_err, exc_info=True)
             if temp_stage.exists():
-                shutil.rmtree(temp_stage, ignore_errors=True)
+                make_store_writable(temp_stage)
+                from zerogravity.dedup.cleanup import handle_remove_readonly
+                shutil.rmtree(temp_stage, onerror=handle_remove_readonly)
             return RestoreResult("error", dep_path, str(e))
 
     def verify_store(self, repair: bool = False) -> dict[str, Any]:
