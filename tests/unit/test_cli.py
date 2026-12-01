@@ -68,14 +68,14 @@ def test_status_command():
 
 def test_scan_node_fixture(node_project_path: Path):
     """Test zg scan on Node fixture."""
-    result = runner.invoke(app, ["scan", str(node_project_path)])
+    result = runner.invoke(app, ["scan", str(node_project_path), "--offline"])
     assert result.exit_code == 0
     assert "Project Manifests" in result.stdout
 
 
 def test_scan_python_fixture(python_project_path: Path):
     """Test zg scan on Python fixture."""
-    result = runner.invoke(app, ["scan", str(python_project_path)])
+    result = runner.invoke(app, ["scan", str(python_project_path), "--offline"])
     assert result.exit_code == 0
     assert "Project Manifests" in result.stdout
     assert "Conflict Report" in result.stdout
@@ -83,7 +83,7 @@ def test_scan_python_fixture(python_project_path: Path):
 
 def test_scan_json_format(node_project_path: Path):
     """Test zg scan --format json."""
-    result = runner.invoke(app, ["scan", str(node_project_path), "--format", "json"])
+    result = runner.invoke(app, ["scan", str(node_project_path), "--format", "json", "--offline"])
     assert result.exit_code == 0
     assert '"manifests"' in result.stdout
 
@@ -91,7 +91,7 @@ def test_scan_json_format(node_project_path: Path):
 def test_scan_multiple_paths(node_project_path: Path, python_project_path: Path):
     """Test zg scan with multiple directory paths."""
     result = runner.invoke(
-        app, ["scan", str(node_project_path), str(python_project_path)]
+        app, ["scan", str(node_project_path), str(python_project_path), "--offline"]
     )
     assert result.exit_code == 0
     assert "test-node-app" in result.stdout
@@ -314,7 +314,7 @@ def test_scan_passes_scoped_binaries_to_run_scan_sync(node_project_path: Path):
 
     with patch("zerogravity.scanner.binary_scanner.run_scan_sync") as mock_scan:
         mock_scan.return_value = {}
-        result = runner.invoke(app, ["scan", str(node_project_path)])
+        result = runner.invoke(app, ["scan", str(node_project_path), "--offline"])
         assert result.exit_code == 0
         assert mock_scan.called
         call_kwargs = mock_scan.call_args.kwargs

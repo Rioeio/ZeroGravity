@@ -11,15 +11,23 @@ import pytest
 from zerogravity.state import get_state_dir
 
 
-def test_network_guard_blocks_unmocked_network() -> None:
-    from zerogravity.net import NetworkNotAllowedError
+def test_network_guard_blocks_unmocked_network(network_guard: list[str]) -> None:
+    from conftest import NetworkNotAllowedError
 
     with pytest.raises(NetworkNotAllowedError):
         urllib.request.urlopen("http://example.com", timeout=1)
+    assert len(network_guard) >= 1
+
+    with pytest.raises(NetworkNotAllowedError):
+        socket.getaddrinfo("example.com", 443)
+    with pytest.raises(NetworkNotAllowedError):
+        socket.create_connection(("example.com", 443), timeout=1)
+    assert len(network_guard) >= 3
+    network_guard.clear()
 
 
 def test_network_guard_allows_localhost() -> None:
-    from zerogravity.net import NetworkNotAllowedError
+    from conftest import NetworkNotAllowedError
 
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
@@ -37,7 +45,7 @@ def test_network_guard_allows_localhost() -> None:
 
 @pytest.mark.integration
 def test_network_guard_allows_integration_marker() -> None:
-    from zerogravity.net import NetworkNotAllowedError
+    from conftest import NetworkNotAllowedError
 
     try:
         # Should not raise NetworkNotAllowedError (may raise OSError/timeout)

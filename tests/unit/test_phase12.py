@@ -149,6 +149,39 @@ async def test_windows_taskkill_kills_process_tree(tmp_path: Path) -> None:
     assert str(gc_pid) not in res.stdout, f"Grandchild process {gc_pid} still alive"
 
 
+def _is_posix_pid_dead(pid: int) -> bool:
+    """Return True if pid does not exist or is a zombie (state Z)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+
+    proc_stat = Path(f"/proc/{pid}/stat")
+    if proc_stat.exists():
+        try:
+            text = proc_stat.read_text(encoding="utf-8", errors="replace")
+            state = text.rsplit(")", 1)[-1].lstrip().split()[0]
+            return state.startswith("Z")
+        except (OSError, IndexError):
+            pass
+
+    import subprocess
+
+    try:
+        res = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=1,
+        )
+        stat = res.stdout.strip()
+        return res.returncode != 0 or not stat or stat.startswith("Z")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only process group grandchild test")
 async def test_posix_process_group_kills_grandchild(tmp_path: Path) -> None:
     pid_file = tmp_path / "grandchild.pid"
@@ -165,8 +198,12 @@ async def test_posix_process_group_kills_grandchild(tmp_path: Path) -> None:
     with pytest.raises(asyncio.TimeoutError):
         await run_command([sys.executable, str(py_file)], timeout=1.0)
 
-    time.sleep(0.5)
     assert pid_file.exists()
     gc_pid = int(pid_file.read_text().strip())
-    with pytest.raises(ProcessLookupError):
-        os.kill(gc_pid, 0)
+
+    deadline = time.monotonic() + 2.0
+    dead = _is_posix_pid_dead(gc_pid)
+    while not dead and time.monotonic() < deadline:
+        time.sleep(0.05)
+        dead = _is_posix_pid_dead(gc_pid)
+    assert dead, f"Grandchild PID {gc_pid} is still alive"
