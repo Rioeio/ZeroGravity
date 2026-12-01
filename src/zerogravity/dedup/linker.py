@@ -62,8 +62,8 @@ class CrossPlatformLinker:
                 import stat
                 if hasattr(st, "st_file_attributes") and (st.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
                     return True
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as err:
+                logger.debug("Failed lstat on %s: %s", path, err, exc_info=True)
         if not path.exists() and not path.is_symlink():
             return False
         return path.is_symlink() or os.path.islink(path)

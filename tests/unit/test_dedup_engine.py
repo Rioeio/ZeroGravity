@@ -144,6 +144,7 @@ def test_restore_failure_injection_leaves_link_intact_and_no_stage_dir(tmp_path:
 def test_restore_roundtrip_preserves_symlinks_and_empty_dirs(tmp_path: Path):
     """Round-trip optimize + restore preserves file symlink, dir symlink, dangling symlink, and empty dir."""
     import os
+
     import pytest
 
     engine = DeduplicationEngine(

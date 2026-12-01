@@ -24,6 +24,7 @@ runner = CliRunner()
 def test_sarif_formatter_structure_and_schema(tmp_path: Path):
     """Verify SARIF output conforms to OASIS SARIF 2.1.0 schema and uses %SRCROOT%-relative manifest/lockfile paths."""
     import jsonschema
+
     from zerogravity.parsers.base import ProjectManifest
 
     repo_root = tmp_path / "repo"
@@ -115,6 +116,7 @@ def test_sarif_formatter_structure_and_schema(tmp_path: Path):
 def test_sarif_schema_valid_across_scan_modes(tmp_path: Path):
     """Schema validation passes for empty, conflicts-only, security-only, and incomplete scans."""
     import jsonschema
+
     from zerogravity.parsers.base import ProjectManifest
 
     schema_path = Path(__file__).parent.parent / "test_fixtures" / "sarif-schema-2.1.0.json"
@@ -209,6 +211,7 @@ def test_sarif_schema_valid_across_scan_modes(tmp_path: Path):
 def test_sarif_paths_relative_and_forward_slashes_windows():
     """SARIF artifact URIs are relative and use forward slashes even for Windows-style paths."""
     from pathlib import PureWindowsPath
+
     from zerogravity.parsers.base import ProjectManifest
 
     win_root = PureWindowsPath(r"C:\Users\dev\my-repo")

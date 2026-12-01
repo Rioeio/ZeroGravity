@@ -58,8 +58,8 @@ def _extract_go_workspace_info(path: Path, go_work_path: Path) -> tuple[list[Pat
 
                 if candidate.is_dir() and (candidate / "go.mod").is_file() and candidate != path.resolve():
                     member_paths.add(candidate)
-    except OSError:
-        pass
+    except OSError as err:
+        logger.debug("Failed reading %s: %s", go_work_path, err, exc_info=True)
 
     return sorted(list(member_paths)), member_names
 
@@ -94,8 +94,8 @@ def _get_go_member_modules(member_paths: list[Path]) -> set[str]:
                             if len(parts) >= 2:
                                 modules.add(parts[1].strip('"'))
                             break
-            except OSError:
-                pass
+            except OSError as err:
+                logger.debug("Failed reading %s: %s", mod_file, err, exc_info=True)
     return modules
 
 
@@ -140,8 +140,8 @@ class GoParser(BaseParser):
                         # If not already present or if this is the non-/go.mod entry, store it
                         if mod_name not in resolved_map or not raw_ver.endswith("/go.mod"):
                             resolved_map[mod_name] = version
-        except OSError:
-            pass
+        except OSError as err:
+            logger.debug("Failed reading %s: %s", lockfile_path, err, exc_info=True)
         return resolved_map
 
     def parse(self, path: Path) -> ProjectManifest:

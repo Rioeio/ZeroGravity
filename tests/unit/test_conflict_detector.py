@@ -163,3 +163,54 @@ def test_missing_system_dep(mock_system_snapshot: SystemSnapshot):
         if i.category == IssueCategory.MISSING_SYSTEM_DEP
     ]
     assert len(warn_issues) > 0
+
+
+def test_unreadable_and_empty_lockfiles_produce_visible_warnings(tmp_path: Path, mock_system_snapshot, caplog, monkeypatch):
+    """A present-but-unreadable and a present-but-empty lockfile each produce a visible warning."""
+    import builtins
+    import logging
+
+    from zerogravity.parsers.node_parser import NodeParser
+    from zerogravity.resolver.models import Severity
+
+    # 1. Present-but-empty lockfile
+    empty_proj = tmp_path / "empty_lock_proj"
+    empty_proj.mkdir()
+    (empty_proj / "package.json").write_text('{"name": "empty-lock", "dependencies": {"lodash": "^4.17.21"}}')
+    (empty_proj / "package-lock.json").write_text("")
+
+    manifest_empty = NodeParser().parse(empty_proj)
+    report_empty = detect_conflicts([manifest_empty], mock_system_snapshot, include_history=False)
+    lock_warnings_empty = [
+        i for i in report_empty.issues
+        if i.category == IssueCategory.LOCKFILE_MISSING and i.severity == Severity.WARNING
+    ]
+    assert len(lock_warnings_empty) == 1
+    assert "package-lock.json" in lock_warnings_empty[0].message
+
+    # 2. Present-but-unreadable lockfile
+    unread_proj = tmp_path / "unreadable_lock_proj"
+    unread_proj.mkdir()
+    (unread_proj / "package.json").write_text('{"name": "unread-lock", "dependencies": {"lodash": "^4.17.21"}}')
+    lock_path = unread_proj / "package-lock.json"
+    lock_path.write_text('{"name": "unread-lock", "lockfileVersion": 3}')
+
+    real_open = builtins.open
+
+    def fake_open(file, *args, **kwargs):
+        if Path(file) == lock_path:
+            raise PermissionError(13, "Permission denied", str(lock_path))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    with caplog.at_level(logging.DEBUG):
+        manifest_unread = NodeParser().parse(unread_proj)
+
+    assert any(str(lock_path) in rec.getMessage() for rec in caplog.records)
+    report_unread = detect_conflicts([manifest_unread], mock_system_snapshot, include_history=False)
+    lock_warnings_unread = [
+        i for i in report_unread.issues
+        if i.category == IssueCategory.LOCKFILE_MISSING and i.severity == Severity.WARNING
+    ]
+    assert len(lock_warnings_unread) == 1
+    assert "package-lock.json" in lock_warnings_unread[0].message

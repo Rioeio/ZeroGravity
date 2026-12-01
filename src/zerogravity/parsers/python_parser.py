@@ -258,8 +258,8 @@ class PythonParser(BaseParser):
 
                     dep = self._parse_pep508_req(line, path.name, DependencyType.PRODUCTION)
                     deps.append(dep)
-        except OSError:
-            pass
+        except OSError as err:
+            logger.debug("Failed reading %s: %s", path, err, exc_info=True)
 
         if includes:
             metadata["includes"] = includes
@@ -546,8 +546,8 @@ class PythonParser(BaseParser):
                                     "norm_name": norm_pname,
                                     "is_self": is_self,
                                 })
-                except (tomllib.TOMLDecodeError, OSError):
-                    pass
+                except (tomllib.TOMLDecodeError, OSError) as err:
+                    logger.debug("Failed reading %s: %s", lockfile_path, err, exc_info=True)
             elif lockfile_name == "poetry.lock":
                 try:
                     with open(lockfile_path, "rb") as f:
@@ -565,8 +565,8 @@ class PythonParser(BaseParser):
                                     "norm_name": norm_pname,
                                     "is_self": False,
                                 })
-                except (tomllib.TOMLDecodeError, OSError):
-                    pass
+                except (tomllib.TOMLDecodeError, OSError) as err:
+                    logger.debug("Failed reading %s: %s", lockfile_path, err, exc_info=True)
             elif lockfile_name == "Pipfile.lock":
                 import json
                 try:
@@ -585,8 +585,8 @@ class PythonParser(BaseParser):
                                         "norm_name": norm_pname,
                                         "is_self": False,
                                     })
-                except (json.JSONDecodeError, OSError):
-                    pass
+                except (json.JSONDecodeError, OSError) as err:
+                    logger.debug("Failed reading %s: %s", lockfile_path, err, exc_info=True)
 
             for dep in dependencies:
                 norm_dep_name = _pep503_normalize(dep.name)

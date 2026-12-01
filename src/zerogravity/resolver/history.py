@@ -154,8 +154,8 @@ class ScanHistoryManager:
             if path is None:
                 try:
                     self.history_file.unlink()
-                except OSError:
-                    pass
+                except OSError as err:
+                    logger.debug("Failed removing %s: %s", self.history_file, err, exc_info=True)
                 return
 
             target_path_str = str(Path(path).resolve())

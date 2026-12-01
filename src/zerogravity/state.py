@@ -40,8 +40,8 @@ def ensure_state_dir(state_dir: Path | None = None) -> Path:
     if sys.platform != "win32":
         try:
             p.chmod(0o700)
-        except OSError:
-            pass
+        except OSError as err:
+            logger.debug("Failed setting permissions on %s: %s", p, err, exc_info=True)
     return p
 
 
@@ -81,8 +81,8 @@ def file_lock(lock_path: Path, timeout: float = 5.0) -> Generator[None, None, No
                     msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
                 else:
                     fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-            except OSError:
-                pass
+            except OSError as err:
+                logger.debug("Failed unlocking %s: %s", lock_path, err, exc_info=True)
     finally:
         f.close()
 
@@ -109,8 +109,8 @@ def load_json(file_path: Path, default: Any = None) -> Any:
 
         try:
             os.replace(file_path, corrupt_path)
-        except OSError:
-            pass
+        except OSError as err:
+            logger.debug("Failed quarantining %s to %s: %s", file_path, corrupt_path, err, exc_info=True)
 
         logger.warning(
             "Corrupted state file '%s' detected (%s). Quarantined to '%s'. Starting fresh.",
@@ -140,5 +140,5 @@ def atomic_write_json(file_path: Path, data: Any, indent: int = 2) -> None:
         if temp_file.exists():
             try:
                 temp_file.unlink()
-            except OSError:
-                pass
+            except OSError as err:
+                logger.debug("Failed removing temp file %s: %s", temp_file, err, exc_info=True)

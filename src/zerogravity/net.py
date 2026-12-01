@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import email.utils
 import json
+import logging
 import random
 import time
 import urllib.error
@@ -13,6 +14,8 @@ import urllib.request
 from typing import Any
 
 from zerogravity import __version__
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_USER_AGENT = f"ZeroGravity/{__version__} (+https://github.com/Rioeio/ZeroGravity)"
 RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
@@ -132,8 +135,8 @@ def show_network_notice_once(state_dir: Any = None, printer: Any = None) -> bool
             return False
         try:
             notice_file.write_text("shown\n", encoding="utf-8")
-        except OSError:
-            pass
+        except OSError as err:
+            logger.debug("Failed writing network notice marker %s: %s", notice_file, err, exc_info=True)
     elif _notice_shown_this_run:
         return False
 

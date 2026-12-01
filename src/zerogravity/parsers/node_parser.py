@@ -354,8 +354,8 @@ class NodeParser(BaseParser):
                                     if "dependencies" in info and isinstance(info["dependencies"], dict):
                                         _collect_v1(info["dependencies"])
                         _collect_v1(lock_data["dependencies"])
-                except (json.JSONDecodeError, OSError):
-                    pass
+                except (json.JSONDecodeError, OSError) as err:
+                    logger.debug("Failed reading %s: %s", lockfile_path, err, exc_info=True)
             elif lockfile_name == "yarn.lock":
                 try:
                     with open(lockfile_path, "r", encoding="utf-8") as f:
@@ -382,8 +382,8 @@ class NodeParser(BaseParser):
                             pkg_name = _yarn_selector_name(first_selector)
                             if pkg_name:
                                 resolved_map[pkg_name] = pkg_version
-                except (OSError, yaml.YAMLError):
-                    pass
+                except (OSError, yaml.YAMLError) as err:
+                    logger.debug("Failed reading %s: %s", lockfile_path, err, exc_info=True)
             elif lockfile_name == "pnpm-lock.yaml":
                 try:
                     with open(lockfile_path, "r", encoding="utf-8") as f:
@@ -393,8 +393,8 @@ class NodeParser(BaseParser):
                         if parsed:
                             pkg_name, pkg_version = parsed
                             resolved_map[pkg_name] = pkg_version
-                except (OSError, yaml.YAMLError):
-                    pass
+                except (OSError, yaml.YAMLError) as err:
+                    logger.debug("Failed reading %s: %s", lockfile_path, err, exc_info=True)
             elif lockfile_name == "bun.lock":
                 try:
                     with open(lockfile_path, "r", encoding="utf-8") as f:
@@ -426,8 +426,8 @@ class NodeParser(BaseParser):
                                     at_idx2 = k.rfind("@")
                                     pkg_name = k[:at_idx2] if at_idx2 > 0 else k
                                     resolved_map[pkg_name] = v
-                except (json.JSONDecodeError, OSError):
-                    pass
+                except (json.JSONDecodeError, OSError) as err:
+                    logger.debug("Failed reading %s: %s", lockfile_path, err, exc_info=True)
 
             if lockfile_name != "bun.lockb" and len(resolved_map) == 0:
                 metadata["lockfile_zero_resolved"] = True

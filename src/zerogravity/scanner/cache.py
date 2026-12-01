@@ -6,6 +6,7 @@ Stored alongside ~/.zerogravity/scan_history.json.
 from __future__ import annotations
 
 import hashlib
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,8 @@ from zerogravity.state import (
     get_state_dir,
     load_json,
 )
+
+logger = logging.getLogger(__name__)
 
 CACHE_FILENAME = "scan_cache.json"
 
@@ -55,7 +58,8 @@ def _compute_file_hash(path: Path) -> str:
             while chunk := f.read(65536):
                 hasher.update(chunk)
         return hasher.hexdigest()
-    except OSError:
+    except OSError as err:
+        logger.debug("Failed hashing %s: %s", path, err, exc_info=True)
         return ""
 
 
@@ -68,7 +72,8 @@ def _get_file_stat(path: Path) -> dict[str, Any]:
             "size": stat.st_size,
             "hash": _compute_file_hash(path),
         }
-    except OSError:
+    except OSError as err:
+        logger.debug("Failed stat on %s: %s", path, err, exc_info=True)
         return {}
 
 
@@ -196,7 +201,8 @@ class ScanCacheManager:
             expected_stat = cached_files_stat[resolved_str]
             try:
                 current_stat = fp.stat()
-            except OSError:
+            except OSError as err:
+                logger.debug("Failed stat on %s: %s", fp, err, exc_info=True)
                 return None
 
             # Fast check: mtime and size
@@ -242,5 +248,5 @@ class ScanCacheManager:
             if self.cache_file.exists():
                 try:
                     self.cache_file.unlink()
-                except OSError:
-                    pass
+                except OSError as err:
+                    logger.debug("Failed removing cache %s: %s", self.cache_file, err, exc_info=True)

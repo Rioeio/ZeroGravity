@@ -8,10 +8,13 @@ and the abstract parser interface that all ecosystem-specific parsers implement.
 from __future__ import annotations
 
 import enum
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 class DependencyType(enum.Enum):
@@ -212,6 +215,6 @@ def detect_container_config(path: Path) -> Path | None:
             for child in path.iterdir():
                 if child.is_file() and child.name.startswith("Dockerfile."):
                     return child
-        except (PermissionError, OSError):
-            pass
+        except (PermissionError, OSError) as err:
+            logger.debug("Failed scanning %s for container files: %s", path, err, exc_info=True)
     return None

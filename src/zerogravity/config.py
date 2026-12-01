@@ -160,13 +160,29 @@ def parse_config_data(
     known_healing_keys = {"prefer"}
     known_network_keys = {"enabled", "max_workers", "timeout"}
 
+    known_nested_keys = {
+        "exclude": "scan.exclude",
+        "issues": "ignore.issues",
+        "categories": "ignore.categories",
+        "packages": "ignore.packages",
+        "max_entries": "history.max_entries",
+        "prefer": "healing.prefer",
+        "enabled": "network.enabled",
+        "max_workers": "network.max_workers",
+        "timeout": "network.timeout",
+    }
+
     for key in data:
         if key not in known_sections:
             close = difflib.get_close_matches(key, ["scan", "binary_map", "ignore", "history", "healing", "network"])
             if close:
                 msg = f"Unknown section or key '{key}'. Did you mean '{close[0]}'?"
             else:
-                msg = f"Unknown section or key '{key}'."
+                close_nested = difflib.get_close_matches(key, list(known_nested_keys.keys()))
+                if close_nested:
+                    msg = f"Unknown section or key '{key}'. Did you mean '{known_nested_keys[close_nested[0]]}'?"
+                else:
+                    msg = f"Unknown section or key '{key}'."
             warnings.append(msg)
 
     # 1. Scan section

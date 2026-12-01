@@ -194,3 +194,14 @@ exclude = ["ignored_app"]
     assert result.exit_code == 0
     assert "app1" in result.stdout
     assert "ignored-app" not in result.stdout
+
+
+def test_config_unknown_top_level_key_suggests_did_you_mean():
+    """Unknown top-level key like 'exlude' gets a difflib did-you-mean suggestion."""
+    from zerogravity.config import parse_config_data
+
+    cfg = parse_config_data({"exlude": ["node_modules"]})
+    assert len(cfg.warnings) == 1
+    assert "exlude" in cfg.warnings[0]
+    assert "Did you mean" in cfg.warnings[0]
+    assert "exclude" in cfg.warnings[0]

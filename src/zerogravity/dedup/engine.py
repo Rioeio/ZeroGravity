@@ -39,19 +39,21 @@ def make_store_writable(path: Path) -> None:
     """Restore write permissions to store files (0o644) and directories (0o755)."""
     try:
         os.chmod(path, 0o755)
-    except OSError:
-        pass
+    except OSError as err:
+        logger.debug("Failed chmod on %s: %s", path, err, exc_info=True)
     for root, dirs, files in os.walk(path):
         for d in dirs:
+            dp = os.path.join(root, d)
             try:
-                os.chmod(os.path.join(root, d), 0o755)
-            except OSError:
-                pass
+                os.chmod(dp, 0o755)
+            except OSError as err:
+                logger.debug("Failed chmod on dir %s: %s", dp, err, exc_info=True)
         for f in files:
+            fp = os.path.join(root, f)
             try:
-                os.chmod(os.path.join(root, f), 0o644)
-            except OSError:
-                pass
+                os.chmod(fp, 0o644)
+            except OSError as err:
+                logger.debug("Failed chmod on file %s: %s", fp, err, exc_info=True)
 
 
 @contextmanager

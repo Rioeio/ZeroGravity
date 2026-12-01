@@ -379,8 +379,8 @@ class RustParser(BaseParser):
                                         metadata={"transitive": True},
                                     )
                                 )
-            except (tomllib.TOMLDecodeError, OSError):
-                pass
+            except (tomllib.TOMLDecodeError, OSError) as err:
+                logger.debug("Failed reading %s: %s", lockfile_path, err, exc_info=True)
 
         return ProjectManifest(
             project_path=path,

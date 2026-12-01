@@ -5,6 +5,7 @@ Outdated dependency checker comparing resolved versions against registry metadat
 from __future__ import annotations
 
 import fnmatch
+import logging
 import os
 import re
 import urllib.parse
@@ -15,6 +16,8 @@ from packaging.version import InvalidVersion, Version
 from zerogravity.outdated.models import OutdatedPackage, OutdatedReport, UpdateType
 from zerogravity.outdated.registry_client import RegistryClient
 from zerogravity.parsers.base import Dependency, Ecosystem, ProjectManifest
+
+logger = logging.getLogger(__name__)
 
 
 def _clean_version_string(v_str: str) -> str:
@@ -103,8 +106,8 @@ def is_private_dependency(dep: Dependency, manifest: ProjectManifest) -> bool:
                         val = clean_line.split("=", 1)[-1].strip()
                         if "registry.npmjs.org" not in val and "registry.yarnpkg.com" not in val:
                             return True
-            except OSError:
-                pass
+            except OSError as err:
+                logger.debug("Failed reading %s: %s", npmrc, err, exc_info=True)
 
     elif eco == Ecosystem.PYTHON:
         source = dep.metadata.get("source")
